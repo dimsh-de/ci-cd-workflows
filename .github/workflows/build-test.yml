@@ -1,0 +1,45 @@
+# Reusable workflow: Build and test a Node.js project
+#
+# Runs lint, type-check, test, and build. Gracefully skips
+# scripts that don't exist (--if-present).
+
+name: Build and Test
+
+on:
+  workflow_call:
+    inputs:
+      node_version:
+        description: "Node.js version"
+        required: false
+        type: string
+        default: "22"
+
+jobs:
+  test:
+    name: Lint, Test, Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint --if-present
+
+      - name: Type check
+        run: npm run type-check --if-present
+
+      - name: Test
+        run: npm test --if-present -- --passWithNoTests
+
+      - name: Build
+        run: npm run build

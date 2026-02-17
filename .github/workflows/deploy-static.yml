@@ -1,0 +1,96 @@
+# Reusable workflow: Deploy a static site to S3 + CloudFront
+#
+# Called by per-website repos. Builds the frontend, syncs to S3,
+# and invalidates CloudFront cache.
+#
+# Required inputs: site_id, s3_bucket, cloudfront_distribution_id
+# Required secrets: AWS_ROLE_ARN (per-site OIDC deploy role)
+
+name: Deploy Static Site
+
+on:
+  workflow_call:
+    inputs:
+      site_id:
+        description: "Site identifier (e.g. site-001)"
+        required: true
+        type: string
+      s3_bucket:
+        description: "S3 bucket name (from Terraform output)"
+        required: true
+        type: string
+      cloudfront_distribution_id:
+        description: "CloudFront distribution ID (from Terraform output)"
+        required: true
+        type: string
+      node_version:
+        description: "Node.js version"
+        required: false
+        type: string
+        default: "22"
+      build_command:
+        description: "Build command to run"
+        required: false
+        type: string
+        default: "npm run build"
+      build_output:
+        description: "Build output directory"
+        required: false
+        type: string
+        default: "dist"
+    secrets:
+      AWS_ROLE_ARN:
+        description: "ARN of the per-site CI/CD deploy IAM role"
+        required: true
+
+# Prevent parallel deploys to the same site
+concurrency:
+  group: deploy-${{ inputs.site_id }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to S3 + CloudFront
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: ${{ inputs.build_command }}
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: eu-central-1
+
+      - name: Sync to S3
+        run: |
+          echo "Deploying ${{ inputs.site_id }} (commit: ${{ github.sha }})"
+          aws s3 sync ${{ inputs.build_output }}/ \
+            "s3://${{ inputs.s3_bucket }}/" \
+            --delete
+          echo "S3 sync complete"
+
+      - name: Invalidate CloudFront cache
+        run: |
+          INVALIDATION_ID=$(aws cloudfront create-invalidation \
+            --distribution-id "${{ inputs.cloudfront_distribution_id }}" \
+            --paths "/*" \
+            --query "Invalidation.Id" \
+            --output text)
+          echo "CloudFront invalidation created: ${INVALIDATION_ID}"
